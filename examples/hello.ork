@@ -1,0 +1,14 @@
+import message;
+import time;
+
+fn main() {
+    time.now today {
+        format = "2006-01-02";
+    }
+
+    message.static {
+        content = "Hello! Today is {{today.value}}.";
+    }
+
+    exit("Goodbye!");
+}

@@ -1,0 +1,230 @@
+import message;
+import extract;
+import llm;
+import http;
+import time;
+
+const API_BASE = "https://api.quiron.local/v1";
+const API_KEY  = env("QUIRON_API_KEY");
+
+fn main() {
+    time.now today {
+        format = "2006-01-02";
+    }
+
+    message.prompt {
+        content = "Eres un asistente médico de Quirón. Saluda al paciente. Hoy es {{today.value}}.";
+    }
+
+    retry 20 when intent.value != "done" {
+        extract user_input {
+            schema {
+                value {
+                    type     = "string";
+                    desc     = "The user's most recent message";
+                    required = true;
+                }
+            }
+            status_key = "input_status";
+        }
+
+        llm.classify intent {
+            input  = user_input.value;
+            labels = ["agendar_cita", "ver_citas", "done", "general_question"];
+            desc   = "Classify the patient's intent.";
+        }
+
+        branch intent.value {
+            case "agendar_cita" {
+                call agendar_cita();
+            }
+            case "ver_citas" {
+                call ver_citas();
+            }
+            case "done" {
+                exit("¡Hasta luego! Ha sido un placer atenderle.");
+            }
+            default {
+                call responder_pregunta();
+            }
+        }
+    }
+
+    exit("Gracias por usar nuestro asistente. ¡Hasta pronto!");
+}
+
+
+fn responder_pregunta() {
+    message.prompt {
+        content = "Responde la pregunta del paciente de forma clara y empática.";
+    }
+}
+
+
+fn agendar_cita() {
+    time.now today {
+        format = "2006-01-02";
+    }
+
+    message.static {
+        content = "¿Para qué fecha le gustaría buscar disponibilidad?";
+    }
+
+    extract fecha {
+        schema {
+            raw {
+                type     = "string";
+                desc     = "Date expression: mañana, el lunes, 24 de febrero, etc.";
+                required = true;
+            }
+        }
+        status_key = "fecha_status";
+    }
+
+    message.prompt {
+        content = "Hoy es {{today.value}}. Convierte '{{fecha.raw}}' a YYYY-MM-DD. Responde SOLO la fecha.";
+        wait = false;
+    }
+
+    extract parsed_date {
+        schema {
+            value {
+                type     = "string";
+                desc     = "Date in YYYY-MM-DD format.";
+                required = true;
+            }
+        }
+        status_key = "date_parse_status";
+    }
+
+    message.static {
+        content = "Buscando profesionales para el {{parsed_date.value}}...";
+        wait = false;
+    }
+
+    http.get professionals {
+        url     = "{{API_BASE}}/profesionales?Fecha={{parsed_date.value}}&PageSize=20";
+        timeout = 5000;
+        headers {
+            "Authorization" = "{{API_KEY}}";
+        }
+    }
+
+    branch professionals.status {
+        case "error" {
+            message.static {
+                content = "Error al consultar disponibilidad. ¿Intentar otra fecha?";
+            }
+        }
+        case "empty" {
+            message.static {
+                content = "No hay profesionales para el {{parsed_date.value}}. ¿Otra fecha?";
+            }
+        }
+        case "success" {
+            call seleccionar_profesional();
+        }
+    }
+}
+
+
+fn seleccionar_profesional() {
+    message.prompt {
+        content = "Presenta estos profesionales: {{professionals.body}}. Pregunta cuál prefiere.";
+    }
+
+    extract seleccion {
+        schema {
+            profesional_id {
+                type     = "string";
+                desc     = "IdProfesional of the chosen professional.";
+                required = true;
+            }
+        }
+        status_key = "seleccion_status";
+    }
+
+    retry 2 when seleccion_status == "incomplete" {
+        message.static {
+            content = "No pude identificar al profesional. ¿Podría indicarme cuál?";
+        }
+
+        extract seleccion {
+            schema {
+                profesional_id {
+                    type     = "string";
+                    desc     = "IdProfesional of the chosen professional.";
+                    required = true;
+                }
+            }
+            status_key = "seleccion_status";
+        }
+    }
+
+    http.get slots {
+        url     = "{{API_BASE}}/citas/disponibles?IdProfesional={{seleccion.profesional_id}}&Fecha={{parsed_date.value}}";
+        timeout = 5000;
+        headers {
+            "Authorization" = "{{API_KEY}}";
+        }
+    }
+
+    branch slots.status {
+        case "success" {
+            message.prompt {
+                content = "Presenta los horarios: {{slots.body}}. Pregunta cuál prefiere.";
+            }
+        }
+        default {
+            message.static {
+                content = "Error al consultar horarios. ¿Otro profesional?";
+            }
+        }
+    }
+}
+
+
+fn ver_citas() {
+    call ensure_patient_id();
+
+    http.get citas {
+        url     = "{{API_BASE}}/citas/agendadas?IdentificacionPaciente={{patient.id}}&PageSize=10";
+        timeout = 5000;
+        headers {
+            "Authorization" = "{{API_KEY}}";
+        }
+    }
+
+    branch citas.status {
+        case "success" {
+            message.prompt {
+                content = "Muestra las citas: {{citas.body}}. Pregunta si necesita algo más.";
+            }
+        }
+        default {
+            message.static {
+                content = "No encontré citas para su identificación.";
+            }
+        }
+    }
+}
+
+
+fn ensure_patient_id() {
+    branch patient.id not_exists {
+        message.static {
+            content = "Necesito su número de cédula para consultar sus citas.";
+        }
+
+        extract patient {
+            schema {
+                id {
+                    type     = "string";
+                    desc     = "Patient identification number (cédula).";
+                    required = true;
+                }
+            }
+            status_key = "patient_id_status";
+        }
+    }
+}

@@ -1,0 +1,28 @@
+version: "3"
+
+tasks:
+  build:
+    cmds:
+      - go build -o bin/ork ./cmd/ork
+
+  test:
+    cmds:
+      - go test -v -race ./...
+
+  check:
+    deps: [build]
+    cmds:
+      - ./bin/ork check examples/hello.ork
+      - ./bin/ork check examples/appointments.ork
+
+  fmt:
+    cmds:
+      - gofmt -w -s .
+
+  lint:
+    cmds:
+      - revive -config revive.toml -formatter friendly ./...
+
+  clean:
+    cmds:
+      - rm -rf bin/
